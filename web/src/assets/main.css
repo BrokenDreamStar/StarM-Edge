@@ -1,0 +1,314 @@
+@import "tailwindcss";
+
+@plugin "daisyui" {
+  themes: false;
+}
+
+/* ── 浅色主题：纸白 #ffffff + 墨色 #111317 + 亮蓝 #3d5afe ──── */
+@plugin "daisyui/theme" {
+  name: "starm";
+  default: true;
+  prefersdark: false;
+  color-scheme: light;
+
+  --color-base-100: #ffffff;
+  --color-base-200: #f5f6f8;
+  --color-base-300: #e6e8ec;
+  --color-base-content: #111317;
+
+  --color-primary: #3d5afe;
+  --color-primary-content: #ffffff;
+  --color-secondary: #5b6472;
+  --color-secondary-content: #ffffff;
+  --color-accent: #0f766e;
+  --color-accent-content: #ffffff;
+  --color-neutral: #111317;
+  --color-neutral-content: #ffffff;
+
+  --color-info: #2563eb;
+  --color-info-content: #ffffff;
+  --color-success: #1f8a6a;
+  --color-success-content: #ffffff;
+  --color-warning: #a8650d;
+  --color-warning-content: #ffffff;
+  --color-error: #b42318;
+  --color-error-content: #ffffff;
+
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.875rem;
+
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* ── 深色主题：夜蓝 #0d121c + 冷白 #e6ebf5 + 浅蓝 #7b93ff ─── */
+@plugin "daisyui/theme" {
+  name: "starm-dark";
+  default: false;
+  prefersdark: true;
+  color-scheme: dark;
+
+  --color-base-100: #141b29;
+  --color-base-200: #0d121c;
+  --color-base-300: #252f42;
+  --color-base-content: #e6ebf5;
+
+  --color-primary: #7b93ff;
+  --color-primary-content: #0b1020;
+  --color-secondary: #94a3b8;
+  --color-secondary-content: #0b1020;
+  --color-accent: #47c29a;
+  --color-accent-content: #08231c;
+  --color-neutral: #070a11;
+  --color-neutral-content: #e6ebf5;
+
+  --color-info: #60a5fa;
+  --color-info-content: #0b1020;
+  --color-success: #47c29a;
+  --color-success-content: #08231c;
+  --color-warning: #e2ad48;
+  --color-warning-content: #241a06;
+  --color-error: #f87171;
+  --color-error-content: #2a0b0b;
+
+  --radius-selector: 0.5rem;
+  --radius-field: 0.5rem;
+  --radius-box: 0.875rem;
+
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* 参考稿中的页面、侧栏与墨色核心面板使用同一套双主题色。 */
+[data-theme="starm"] {
+  --page-bg: #ffffff;
+  --sidebar-bg: #ffffff;
+  --core-bg: #111317;
+  --core-content: #ffffff;
+}
+
+[data-theme="starm-dark"] {
+  --page-bg: #0d121c;
+  --sidebar-bg: #0a0f18;
+  --core-bg: #070a11;
+  --core-content: #e6ebf5;
+}
+
+/* ── 表单聚焦态：边框加深，替代粗描边 ─────────────────────────
+   daisyUI 在聚焦时给字段加 2px 偏移描边，在当前主题下会呈现为
+   一圈粗黑边。这里全站移除输入框、下拉框、文本域的描边与聚焦阴影，
+   只把字段自身的边框颜色加深一档，保持与静止态相同的线宽和圆角。 */
+:root {
+  --field-focus-border: color-mix(
+    in oklab,
+    var(--color-base-content) 45%,
+    var(--color-base-100)
+  );
+}
+
+.input:focus,
+.input:focus-within,
+.select:focus,
+.select:focus-within,
+.select:open,
+.textarea:focus,
+.textarea:focus-within {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--field-focus-border);
+}
+
+.checkbox:focus-visible,
+.radio:focus-visible,
+.toggle:focus-visible,
+.toggle:has(:focus-visible) {
+  --selector-border: var(
+    --input-color,
+    color-mix(in oklab, var(--color-base-content) 20%, transparent)
+  );
+  outline: none;
+  border-color: color-mix(
+    in oklab,
+    var(--selector-border) 70%,
+    var(--color-base-content)
+  );
+}
+
+/* 高对比度模式下边框颜色会被系统色覆盖，恢复描边以保证可见的焦点提示。 */
+@media (forced-colors: active) {
+  .input:focus,
+  .input:focus-within,
+  .select:focus,
+  .select:focus-within,
+  .select:open,
+  .textarea:focus,
+  .textarea:focus-within,
+  .checkbox:focus-visible,
+  .radio:focus-visible,
+  .toggle:focus-visible,
+  .toggle:has(:focus-visible) {
+    outline: 2px solid;
+    outline-offset: 2px;
+  }
+}
+
+/* ── 动效令牌：Apple 式 response/damping 到 CSS 的映射 ─────────
+   响应约 320ms、阻尼 1.0（临界阻尼、无回弹）。不支持 linear() 时
+   退回同感觉的缓出曲线；支持时使用弹簧采样曲线。 */
+:root {
+  --motion-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --motion-spring: linear(
+      0, 0.0407, 0.1331, 0.2464, 0.3627, 0.472, 0.5697, 0.6541, 0.7253,
+      0.7842, 0.8323, 0.8712, 0.9023, 0.927, 0.9465, 0.9618, 0.9737, 0.983,
+      0.9902, 0.9957, 1
+    );
+  }
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-top: 1rem;
+  }
+
+  body {
+    font-family: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui,
+      -apple-system, sans-serif;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    font-feature-settings: "tnum", "cv02", "cv03", "cv04";
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-primary) 22%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in oklab, var(--color-base-content) 15%, transparent);
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in oklab, var(--color-base-content) 26%, transparent);
+    background-clip: content-box;
+  }
+}
+
+@layer components {
+  /* 分段切换：统一外边框，避免只有选中项可见 */
+  .segmented {
+    border: 1px solid var(--color-base-300);
+    border-radius: var(--radius-field);
+  }
+
+  .mono {
+    font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas,
+      monospace;
+    font-variant-ligatures: none;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+
+  .field-label {
+    display: block;
+    margin-bottom: 0.375rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: color-mix(in oklab, var(--color-base-content) 62%, transparent);
+  }
+
+  .hint {
+    margin-top: 0.375rem;
+    display: block;
+    font-size: 0.6875rem;
+    line-height: 1.45;
+    color: color-mix(in oklab, var(--color-base-content) 50%, transparent);
+  }
+}
+
+/* ── 抽屉显隐覆盖 ──────────────────────────────────────────────
+   daisyUI 的 `:checked` 开启规则位于 daisyui.l1.l2 层，而关闭规则位于
+   其子层 daisyui.l1.l2.l3，子层永远后于父层生效，导致开关态被基础规则压住。
+   这里用无层（unlayered）规则显式接管开关态。 */
+.drawer-panel-active > .drawer-side {
+  pointer-events: auto;
+  visibility: visible;
+  opacity: 1;
+  overflow-y: auto;
+}
+
+.drawer-panel-active > .drawer-side > :not(.drawer-overlay) {
+  translate: 0%;
+}
+
+/* ── 深浅主题切换 ─────────────────────────────────────────────
+   对全站颜色属性做同步过渡：所有元素同时开始、同时结束，侧栏选中态、
+   概览状态卡等局部组件不会因为位置或自带的 transition-colors 而滞后。 */
+@media (prefers-reduced-motion: no-preference) {
+  .theme-fading,
+  .theme-fading *,
+  .theme-fading *::before,
+  .theme-fading *::after {
+    transition-property: color, background-color, border-color, outline-color,
+      text-decoration-color, fill, stroke, box-shadow !important;
+    transition-duration: 320ms !important;
+    transition-timing-function: var(--motion-spring) !important;
+    transition-delay: 0s !important;
+  }
+}
+
+/* ── 页面切换与减少动画偏好 ───────────────────────────────── */
+.page-enter-active,
+.page-leave-active {
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.page-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

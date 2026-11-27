@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="512" height="512">
+  <title>StarM-Edge</title>
+  <rect width="1000" height="1000" rx="236.07" fill="#4EA1FF"/>
+  <g transform="translate(500 500) scale(1.1) translate(-500 -500)" fill="none" stroke="#FFFFFF" stroke-width="45.08" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 500 354.1 L 532.76 454.92 L 638.76 454.92 L 553 517.22 L 585.76 618.03 L 500 555.73 L 414.24 618.03 L 447 517.22 L 361.24 454.92 L 467.24 454.92 Z" fill="#FFFFFF"/>
+    <path d="M 736.07 500 L 786.47 500 M 666.93 666.93 L 702.57 702.57 M 500 736.07 L 500 786.47 M 333.07 666.93 L 297.43 702.57 M 263.93 500 L 213.53 500 M 333.07 333.07 L 297.43 297.43 M 500 263.93 L 500 213.53 M 666.93 333.07 L 702.57 297.43"/>
+  </g>
+</svg>

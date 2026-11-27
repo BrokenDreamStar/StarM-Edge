@@ -1,0 +1,44 @@
+# Build output
+/bin/
+/dist/
+web/dist/*
+!web/dist/index.html
+!web/dist/.gitkeep
+
+# Runtime data and secrets
+/data/
+*.db
+*.db-shm
+*.db-wal
+master.key
+
+# Keys / certificates — never commit
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Toolchains / caches / scratch
+.cache/
+/tmp/
+web/node_modules/
+web/.vite/
+
+# Logs / OS
+*.log
+.DS_Store
+
+# Local env
+.env
+.env.*
+!.env.example
+
+# 根目录构建产物与下载的第三方包
+/starm-edge
+*.zip
+
+# 本地设计探索与内部文档（不入库）
+/ui-refactor/
+/SPEC.md
+/README.md
+/AGENTS.md
