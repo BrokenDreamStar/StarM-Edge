@@ -1,0 +1,92 @@
+# 持续集成：PR 与 main 分支推送时检查格式、类型、单测和一次本机编译冒烟。
+#
+# 与发布工作流（release.yml）的分工：
+#   - 这里只验证代码，不产出 Release 资产，所以 PR 与合入 main 都会跑；
+#   - 发版只由推送 v* tag 触发（见 release.yml），合并代码不等于发版，
+#     因此不会在每次合并时白跑六平台编译。
+#
+# 前端必须先构建：//go:embed all:web/dist 会把前端产物嵌进二进制，
+# 干净检出里 web/dist 只有 index.html，先构建才能让单测和编译冒烟覆盖真实资源。
+name: 持续集成
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# 同一分支的新推送取消上一次没跑完的检查（PR 与 push 各自独立）
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 与 release.yml 保持一致，避免 CI 与发布产物的工具链漂移
+  NODE_VERSION: '24'
+  PNPM_VERSION: '12.14.0'
+  CGO_ENABLED: '0'
+
+jobs:
+  check:
+    name: 构建检查与单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 安装前端依赖
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: 检查 Go 代码格式
+        run: |
+          unformatted="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -n "$unformatted" ]; then
+            echo "以下文件未通过 gofmt，请运行 make fmt 后重新提交：" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Go 静态检查
+        run: go vet ./...
+
+      - name: 构建前端
+        run: pnpm --dir web build
+
+      - name: 前端类型检查
+        run: pnpm --dir web exec tsc --noEmit
+
+      - name: Go 单元测试
+        run: go test ./...
+
+      # 发布产物是嵌入前端资源后的单二进制；这里做一次本机目标的编译冒烟，
+      # 确保 embed、-ldflags 版本注入和 --version 都正常。
+      - name: 编译冒烟
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p 'require("./web/package.json").version')"
+          go build -trimpath \
+            -ldflags="-s -w -X github.com/BrokenDreamStar/StarM-Edge/internal/pkg/version.Version=${VERSION} -X github.com/BrokenDreamStar/StarM-Edge/internal/pkg/version.Release=v${VERSION}" \
+            -o /tmp/starm-edge ./cmd/starm-edge
+          /tmp/starm-edge --version
