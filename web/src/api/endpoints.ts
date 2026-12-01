@@ -23,6 +23,8 @@ import type {
   SystemInfo,
   Tunnel,
   TunnelInput,
+  UpdateCheckResult,
+  UpdateState,
   WSTicket,
 } from './types'
 
@@ -57,6 +59,14 @@ export const securityApi = {
 
 export const dashboardApi = {
   stats: () => api.get<DashboardStats>('/dashboard/stats'),
+}
+
+export const updateApi = {
+  /** force=true 绕过服务端 60 秒缓存，用于手动点击「检查更新」。 */
+  check: (force = false) =>
+    api.get<UpdateCheckResult>(`/system/update/check${force ? '?force=1' : ''}`),
+  status: () => api.get<UpdateState>('/system/update/status'),
+  apply: (tag: string) => api.post<UpdateState>('/system/update/apply', { tag }),
 }
 
 export const systemApi = {

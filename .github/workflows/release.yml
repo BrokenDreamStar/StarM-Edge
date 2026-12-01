@@ -1,0 +1,222 @@
+# 发布构建：推送 v* tag 时，交叉编译六个平台的单文件程序，
+# 打包成归档并发布 latest.json 更新清单。
+#
+# Tag 规则：每个版本的首次发布是 v<version>，同一版本重复发布是
+# v<version>-2、v<version>-3……（version 取 web/package.json）。
+# 推送 tag 即发布是唯一事实来源；workflow_dispatch 只用于重跑一个已存在的 tag。
+name: 构建发布产物
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的发布 tag（如 v1.0.0 / v1.0.0-2）
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '24'
+  PNPM_VERSION: '12.14.0'
+
+jobs:
+  prepare:
+    name: 校验版本并构建前端
+    if: github.event_name == 'workflow_dispatch' || github.event.deleted == false
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 解析发布信息
+        id: meta
+        run: |
+          echo "tag=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p 'require("./web/package.json").version')" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: 校验 tag 与版本号
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          tag = os.environ["TAG"].strip()
+          version = os.environ["VERSION"].strip()
+          m = re.fullmatch(r"v(\d+\.\d+\.\d+)(?:-(\d+))?", tag)
+          if not m:
+              sys.exit(f"发布 tag 非法：{tag}（应形如 v1.0.0 或 v1.0.0-2）")
+          if m.group(1) != version:
+              sys.exit(f"tag {tag} 的版本段是 {m.group(1)}，web/package.json 是 {version}")
+          print(f"发布 {tag}，版本 {version}")
+          PY
+
+      - name: 安装前端依赖
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: 构建前端
+        run: pnpm --dir web build
+
+      - name: Go 单元测试
+        run: CGO_ENABLED=0 go test ./...
+
+      - name: 上传前端产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 3
+          if-no-files-found: error
+
+  build:
+    name: 编译 ${{ matrix.label }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-arm64
+            goos: darwin
+            goarch: arm64
+            label: macOS arm64
+          - platform: darwin-amd64
+            goos: darwin
+            goarch: amd64
+            label: macOS x86_64
+          - platform: linux-arm64
+            goos: linux
+            goarch: arm64
+            label: Linux arm64
+          - platform: linux-amd64
+            goos: linux
+            goarch: amd64
+            label: Linux x86_64
+          - platform: windows-arm64
+            goos: windows
+            goarch: arm64
+            label: Windows arm64
+          - platform: windows-amd64
+            goos: windows
+            goarch: amd64
+            label: Windows x86_64
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: 取回前端产物
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: 编译可执行文件
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GOOS_VALUE: ${{ matrix.goos }}
+          GOARCH_VALUE: ${{ matrix.goarch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p release
+          EXT=""
+          if [ "$GOOS_VALUE" = "windows" ]; then EXT=".exe"; fi
+          CGO_ENABLED=0 GOOS="$GOOS_VALUE" GOARCH="$GOARCH_VALUE" go build \
+            -trimpath \
+            -ldflags="-s -w -X github.com/BrokenDreamStar/StarM-Edge/internal/pkg/version.Version=${VERSION} -X github.com/BrokenDreamStar/StarM-Edge/internal/pkg/version.Release=${TAG}" \
+            -o "release/starm-edge${EXT}" ./cmd/starm-edge
+          if [ "$GOOS_VALUE" = "windows" ]; then
+            (cd release && zip -9 -X "starm-edge-${TAG}-${PLATFORM}.zip" "starm-edge.exe")
+          else
+            tar -C release -czf "release/starm-edge-${TAG}-${PLATFORM}.tar.gz" starm-edge
+          fi
+
+      - name: 冒烟测试（同平台目标）
+        if: matrix.platform == 'linux-amd64'
+        run: |
+          chmod +x release/starm-edge
+          ./release/starm-edge --version
+
+      - name: 上传归档
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: |
+            release/*.tar.gz
+            release/*.zip
+          retention-days: 30
+          if-no-files-found: error
+
+  release:
+    name: 生成清单并发布 Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: 取回全部平台归档
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-out
+          merge-multiple: true
+
+      - name: 生成 latest.json
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: python3 scripts/gen_update_manifest.py release-out "$TAG"
+
+      - name: 发布到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: StarM-Edge ${{ needs.prepare.outputs.tag }}
+          target_commitish: ${{ needs.prepare.outputs.commit }}
+          generate_release_notes: true
+          files: release-out/*
+          fail_on_unmatched_files: true

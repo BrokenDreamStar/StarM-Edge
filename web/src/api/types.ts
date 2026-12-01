@@ -295,6 +295,56 @@ export interface SystemInfo {
   database_bytes: number
 }
 
+/** 软件更新：当前构建的版本信息。 */
+export interface UpdateCurrentInfo {
+  version: string
+  /** 构建期注入的 Release tag；源码构建回退为 v+version。 */
+  release: string
+  /** 形如 linux-amd64，与发布归档后缀一致。 */
+  platform: string
+  supported: boolean
+  pid: number
+}
+
+/** 最新 GitHub Release 的摘要；下载地址只保留在服务端。 */
+export interface UpdateReleaseInfo {
+  tag: string
+  version: string
+  published_at: string
+  html_url: string
+  /** 当前平台归档的文件名；该版本没有对应包时为空。 */
+  asset_name: string
+  /** 归档字节数，不是解压后的可执行文件大小。 */
+  asset_size: number
+}
+
+export interface UpdateCheckResult {
+  current: UpdateCurrentInfo
+  latest: UpdateReleaseInfo | null
+  has_update: boolean
+  /** 用户级说明：无法连接 GitHub / 检查失败；接口本身仍为 200。 */
+  error: string
+  checked_at: number
+  releases_url: string
+}
+
+export type UpdatePhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting'
+  | 'error'
+
+export interface UpdateState {
+  phase: UpdatePhase
+  tag: string
+  received: number
+  total: number | null
+  error: string
+  started_at: number
+}
+
 export interface LogEntry {
   time: string
   level: string

@@ -34,6 +34,7 @@ import (
 	"github.com/BrokenDreamStar/StarM-Edge/internal/service/ddns"
 	"github.com/BrokenDreamStar/StarM-Edge/internal/service/tunnel"
 	"github.com/BrokenDreamStar/StarM-Edge/internal/sysinfo"
+	"github.com/BrokenDreamStar/StarM-Edge/internal/updater"
 )
 
 func newTestApp(t *testing.T) (*httptest.Server, func()) {
@@ -96,7 +97,10 @@ func newTestAppFull(t *testing.T) (*httptest.Server, *bus.EventBus, *Server, fun
 	sysInfo := sysinfo.Start(sysCtx, time.Minute, cfg.DataDir)
 	server := NewServer(cfg, db, events, log, buffer, cipher, certs,
 		ddns.NewManager(cfg, db, events, log, cipher),
-		tunnel.NewManager(cfg, db, events, log, cipher), sysInfo, jwtSecret)
+		tunnel.NewManager(cfg, db, events, log, cipher), sysInfo,
+		updater.NewWithOptions(log, updater.Options{
+			Executable: filepath.Join(t.TempDir(), "go-build", "api.test"),
+		}), jwtSecret)
 
 	ts := httptest.NewServer(server.Handler())
 	cleanup := func() {

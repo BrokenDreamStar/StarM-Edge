@@ -16,6 +16,7 @@ import ConfirmDialog from '../components/ConfirmDialog.vue'
 import DataBackupSection from '../components/DataBackupSection.vue'
 import DrawerShell from '../components/DrawerShell.vue'
 import PageHeader from '../components/PageHeader.vue'
+import SoftwareUpdateSection from '../components/SoftwareUpdateSection.vue'
 import ThemePreview from '../components/ThemePreview.vue'
 import {
   ADMIN_PASSWORD_MAX,
@@ -28,15 +29,18 @@ import {
 } from '../lib/credentials'
 import { useAuthStore } from '../stores/auth'
 import { useThemeStore } from '../stores/theme'
+import { useUpdateStore } from '../stores/update'
 import { useToastStore } from '../stores/toast'
 import type { ThemeName, ThemePreference } from '../stores/theme'
 
 const auth = useAuthStore()
 const theme = useThemeStore()
+const update = useUpdateStore()
 const toast = useToastStore()
 const router = useRouter()
 
 const version = __APP_VERSION__
+const displayVersion = computed(() => update.check?.current.release || `v${version}`)
 
 const accountInitial = computed(() => (auth.username || '·').slice(0, 1).toUpperCase())
 
@@ -167,7 +171,7 @@ function logout(): void {
 
 <template>
   <div>
-    <PageHeader title="设置" subtitle="账户设置、访问设置、数据备份与外观偏好" />
+    <PageHeader title="设置" subtitle="账户设置、访问设置、数据备份、软件更新与外观偏好" />
 
     <div class="space-y-5">
       <!-- 外观设置 -->
@@ -272,6 +276,9 @@ function logout(): void {
       <!-- 数据管理 -->
       <DataBackupSection />
 
+      <!-- 软件更新 -->
+      <SoftwareUpdateSection />
+
       <!-- 关于 -->
       <section
         class="flex flex-wrap items-center justify-between gap-3 rounded-box border border-base-300 bg-base-100 px-5 py-4"
@@ -283,7 +290,7 @@ function logout(): void {
             <p class="mt-0.5 text-[11px] text-base-content/50">家庭网络边缘网关</p>
           </div>
         </div>
-        <span class="mono text-[11px] text-base-content/50">v{{ version }}</span>
+        <span class="mono text-[11px] text-base-content/50">{{ displayVersion }}</span>
       </section>
     </div>
 

@@ -24,6 +24,7 @@ import (
 	"github.com/BrokenDreamStar/StarM-Edge/internal/service/ddns"
 	"github.com/BrokenDreamStar/StarM-Edge/internal/service/tunnel"
 	"github.com/BrokenDreamStar/StarM-Edge/internal/sysinfo"
+	"github.com/BrokenDreamStar/StarM-Edge/internal/updater"
 )
 
 // Server wires the REST API, WebSocket log stream and embedded frontend.
@@ -38,6 +39,7 @@ type Server struct {
 	ddns    *ddns.Manager
 	tunnels *tunnel.Manager
 	sysInfo *sysinfo.Collector
+	updater *updater.Manager
 
 	auth       *Auth
 	security   *SecurityStore
@@ -60,6 +62,7 @@ func NewServer(
 	ddnsManager *ddns.Manager,
 	tunnelManager *tunnel.Manager,
 	sysInfo *sysinfo.Collector,
+	updateManager *updater.Manager,
 	jwtSecret []byte,
 ) *Server {
 	started := time.Now()
@@ -75,6 +78,7 @@ func NewServer(
 		ddns:       ddnsManager,
 		tunnels:    tunnelManager,
 		sysInfo:    sysInfo,
+		updater:    updateManager,
 		auth:       NewAuth(db, jwtSecret, log, security),
 		security:   security,
 		accessLogs: newAccessLogLimiter(),
@@ -105,7 +109,11 @@ func (s *Server) SetAdminController(controller *adminconsole.Controller) {
 func (s *Server) registerRoutes() {
 	api := s.echo.Group("/api/v1")
 	api.GET("/health", func(c *echo.Context) error {
-		return ok(c, map[string]any{"status": "ok", "version": version.Version})
+		return ok(c, map[string]any{
+			"status":  "ok",
+			"version": version.Version,
+			"release": version.Current().Tag,
+		})
 	})
 	api.GET("/auth/status", s.auth.Status)
 	api.POST("/auth/login", s.auth.Login, rateLimited(credentialLimiter()))
@@ -125,6 +133,9 @@ func (s *Server) registerRoutes() {
 	secured.POST("/settings/import", s.importBackup, rateLimited(sensitiveLimiter()))
 	secured.GET("/dashboard/stats", s.dashboardStats)
 	secured.GET("/system/info", s.systemInfo)
+	secured.GET("/system/update/check", s.checkUpdate, rateLimited(sensitiveLimiter()))
+	secured.GET("/system/update/status", s.updateStatus)
+	secured.POST("/system/update/apply", s.applyUpdate, rateLimited(sensitiveLimiter()))
 
 	secured.GET("/providers", s.listProviders)
 	secured.POST("/providers", s.createProvider)
