@@ -21,6 +21,8 @@ master.key
 # Toolchains / caches / scratch
 .cache/
 /tmp/
+__pycache__/
+*.pyc
 web/node_modules/
 web/.vite/
 
@@ -40,5 +42,4 @@ web/.vite/
 # 本地设计探索与内部文档（不入库）
 /ui-refactor/
 /SPEC.md
-/README.md
 /AGENTS.md
