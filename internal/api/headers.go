@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/labstack/echo/v5"
@@ -22,7 +23,7 @@ func (s *Server) securityHeaders(next echo.HandlerFunc) echo.HandlerFunc {
 		header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 
 		csp := baseCSP
-		if host := safeHost(c.Request().Host); host != "" {
+		if host := safeHost(requestHost(c.Request())); host != "" {
 			csp += "; connect-src 'self' ws://" + host + " wss://" + host
 		} else {
 			csp += "; connect-src 'self'"
@@ -37,6 +38,18 @@ func (s *Server) securityHeaders(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		return next(c)
 	}
+}
+
+// requestHost is the authority the browser used to reach the console. A gateway
+// rule that reverse-proxies the console itself rewrites Host to the upstream
+// address, so the original Host travels in X-Forwarded-Host. Browsers never
+// send that header themselves and the gateway always overwrites it with the
+// Host it received, which makes it as trustworthy as Host for origin checks.
+func requestHost(r *http.Request) string {
+	if forwarded := r.Header.Get("X-Forwarded-Host"); forwarded != "" {
+		return forwarded
+	}
+	return r.Host
 }
 
 func safeHost(host string) string {

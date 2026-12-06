@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/BrokenDreamStar/StarM-Edge/internal/model"
+	"github.com/BrokenDreamStar/StarM-Edge/internal/service/gateway"
 )
 
 func TestSetupFlow(t *testing.T) {
@@ -294,6 +297,82 @@ func TestWebSocketTicketAuth(t *testing.T) {
 	}
 	if response == nil || response.StatusCode != http.StatusForbidden {
 		t.Fatalf("cross-origin status=%v", response)
+	}
+}
+
+// A gateway rule that reverse-proxies the console itself rewrites Host to the
+// upstream address, so the console has to recover the browser-facing host from
+// X-Forwarded-Host for the WebSocket origin check and the CSP.
+func TestConsoleBehindOwnGateway(t *testing.T) {
+	ts, events, server, cleanup := newTestAppFull(t)
+	defer cleanup()
+	token := login(t, ts)
+
+	if err := server.db.Create(&model.GatewayHost{
+		Enabled:   true,
+		Domain:    "edge.test",
+		RouteType: "reverse_proxy",
+		Target:    ts.URL,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	gatewayCfg := *server.cfg
+	gatewayCfg.HTTPAddr = "127.0.0.1:0"
+	gw := gateway.NewManager(&gatewayCfg, server.db, events, server.log, server.certs)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := gw.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer gw.Shutdown(context.Background())
+
+	_, port, err := net.SplitHostPort(gw.HTTPAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicHost := "edge.test:" + port
+	origin := "http://" + publicHost
+
+	dial := func(origin string) (*websocket.Conn, *http.Response, error) {
+		header := http.Header{"Host": []string{publicHost}, "Origin": []string{origin}}
+		wsURL := "ws://" + gw.HTTPAddr() + "/api/v1/ws/logs?ticket=" + url.QueryEscape(wsTicket(t, ts, token))
+		return websocket.DefaultDialer.Dial(wsURL, header)
+	}
+	conn, _, err := dial(origin)
+	if err != nil {
+		t.Fatalf("log stream through own gateway: %v", err)
+	}
+	var message struct {
+		Type string `json:"type"`
+	}
+	if err := conn.ReadJSON(&message); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if message.Type != "snapshot" {
+		t.Fatalf("first message type=%q", message.Type)
+	}
+
+	_, response, err := dial("http://evil.example")
+	if err == nil {
+		t.Fatal("cross-origin websocket accepted behind gateway")
+	}
+	if response == nil || response.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin status=%v", response)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "http://"+gw.HTTPAddr()+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = publicHost
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "wss://"+publicHost) {
+		t.Fatalf("proxied console CSP lacks its public host: %s", csp)
 	}
 }
 

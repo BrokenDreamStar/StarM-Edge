@@ -12,8 +12,9 @@ import (
 )
 
 // sameOrigin accepts browser WebSocket handshakes only from the page's own
-// origin. Development through the Vite proxy is allowed when the direct peer is
-// loopback, because the proxy rewrites the Host header.
+// origin, i.e. the host the browser used (see requestHost). Development through
+// the Vite proxy is allowed when the direct peer is loopback, because the proxy
+// rewrites the Host header.
 func sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -26,7 +27,7 @@ func sameOrigin(r *http.Request) bool {
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
 		return false
 	}
-	if strings.EqualFold(parsed.Host, r.Host) {
+	if strings.EqualFold(parsed.Host, requestHost(r)) {
 		return true
 	}
 	peerHost, _, err := net.SplitHostPort(r.RemoteAddr)
