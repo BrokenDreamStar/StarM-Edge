@@ -11,7 +11,7 @@ import (
 
 // Version is the semantic version exposed by the API and the admin console.
 // Release builds override it through -ldflags together with Release.
-var Version = "1.0.0"
+var Version = "1.0.1"
 
 // Release is the full GitHub release tag injected at build time (for example
 // "v1.1.0" or "v1.1.0-2"). Source builds leave it empty and fall back to
