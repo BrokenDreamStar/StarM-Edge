@@ -53,22 +53,26 @@ type CurrentInfo struct {
 // LatestInfo is the release summary exposed to the console. Download URLs
 // stay on the server so the browser never chooses an arbitrary address.
 type LatestInfo struct {
-	Tag         string `json:"tag"`
-	Version     string `json:"version"`
-	PublishedAt string `json:"published_at"`
-	HTMLURL     string `json:"html_url"`
-	AssetName   string `json:"asset_name"`
-	AssetSize   int64  `json:"asset_size"`
+	Tag             string `json:"tag"`
+	Version         string `json:"version"`
+	PublishedAt     string `json:"published_at"`
+	HTMLURL         string `json:"html_url"`
+	AssetName       string `json:"asset_name"`
+	AssetSize       int64  `json:"asset_size"`
+	DownloadedBytes int64  `json:"downloaded_bytes"`
 }
 
 // State is the progress snapshot returned by GET /api/v1/system/update/status.
 type State struct {
-	Phase     string `json:"phase"`
-	Tag       string `json:"tag"`
-	Received  int64  `json:"received"`
-	Total     *int64 `json:"total"`
-	Error     string `json:"error"`
-	StartedAt int64  `json:"started_at"`
+	Phase       string `json:"phase"`
+	Tag         string `json:"tag"`
+	Received    int64  `json:"received"`
+	Total       *int64 `json:"total"`
+	Speed       int64  `json:"speed"`
+	Resumed     bool   `json:"resumed"`
+	ResumedFrom int64  `json:"resumed_from"`
+	Error       string `json:"error"`
+	StartedAt   int64  `json:"started_at"`
 }
 
 func (s State) active() bool {
@@ -89,7 +93,19 @@ func (s State) clone() State {
 	return copied
 }
 
+func (r CheckResult) clone() CheckResult {
+	copied := r
+	if r.Latest != nil {
+		latest := *r.Latest
+		copied.Latest = &latest
+	}
+	return copied
+}
+
 func int64Ptr(value int64) *int64 { return &value }
 
-// nowMillis is a variable so tests can keep timestamps deterministic.
-var nowMillis = func() int64 { return time.Now().UnixMilli() }
+// nowTime and nowMillis are variables so tests can keep timestamps deterministic.
+var (
+	nowTime   = time.Now
+	nowMillis = func() int64 { return nowTime().UnixMilli() }
+)

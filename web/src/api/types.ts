@@ -318,6 +318,8 @@ export interface UpdateReleaseInfo {
   asset_name: string
   /** 归档字节数，不是解压后的可执行文件大小。 */
   asset_size: number
+  /** 本地已缓存的分片字节数，大于 0 时支持断点续传。 */
+  downloaded_bytes?: number
 }
 
 export interface UpdateCheckResult {
@@ -343,6 +345,12 @@ export interface UpdateState {
   tag: string
   received: number
   total: number | null
+  /** 当前实时下载速率（字节/秒）；非下载阶段或等待响应时为 0。 */
+  speed?: number
+  /** 本次下载是否启用了断点续传。 */
+  resumed?: boolean
+  /** 断点续传的起始字节偏移量。 */
+  resumed_from?: number
   error: string
   started_at: number
 }

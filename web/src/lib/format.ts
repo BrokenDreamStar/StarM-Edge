@@ -14,6 +14,32 @@ export function formatBytes(bytes: number): string {
   return `${value >= 100 || exponent === 0 ? Math.round(value) : value.toFixed(1)} ${units[exponent]}`
 }
 
+export function formatRate(bytesPerSecond: number): string {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return ''
+  return `${formatBytes(bytesPerSecond)}/s`
+}
+
+export function formatEta(remainingBytes: number, bytesPerSecond: number): string {
+  if (
+    !Number.isFinite(remainingBytes) ||
+    !Number.isFinite(bytesPerSecond) ||
+    remainingBytes <= 0 ||
+    bytesPerSecond <= 0
+  ) {
+    return ''
+  }
+  const seconds = Math.max(1, Math.ceil(remainingBytes / bytesPerSecond))
+  if (seconds < 60) return `${seconds} 秒`
+  if (seconds < 3600) {
+    const minutes = Math.floor(seconds / 60)
+    const rest = seconds % 60
+    return rest > 0 ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`
+  }
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`
+}
+
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '刚刚启动'
   const days = Math.floor(seconds / 86400)

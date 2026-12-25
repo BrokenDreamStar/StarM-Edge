@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -71,12 +72,13 @@ type Manager struct {
 	supportReason string
 	sourceErr     error
 
-	applyMu sync.Mutex
-	checkMu sync.Mutex
-	mu      sync.Mutex
-	cached  *cachedCheck
-	state   State
-	restart chan struct{}
+	applyMu        sync.Mutex
+	checkMu        sync.Mutex
+	mu             sync.Mutex
+	cached         *cachedCheck
+	state          State
+	lastProgressAt time.Time
+	restart        chan struct{}
 }
 
 // New builds a Manager from the default sources and the running binary.
@@ -166,8 +168,12 @@ func (m *Manager) Check(ctx context.Context, force bool) CheckResult {
 
 	m.mu.Lock()
 	if !force && m.cached != nil && time.Since(m.cached.at) < checkCacheTTL {
-		result := m.cached.result
+		result := m.cached.result.clone()
+		asset := m.cached.asset
 		m.mu.Unlock()
+		if result.Latest != nil && asset != nil {
+			result.Latest.DownloadedBytes = m.partialBytes(*asset)
+		}
 		return result
 	}
 	m.mu.Unlock()
@@ -206,6 +212,7 @@ func (m *Manager) Check(ctx context.Context, force bool) CheckResult {
 	if asset != nil {
 		result.Latest.AssetName = asset.Archive.Name
 		result.Latest.AssetSize = asset.Archive.Size
+		result.Latest.DownloadedBytes = m.partialBytes(*asset)
 	}
 	result.HasUpdate = version.IsNewer(latest, m.current)
 	if result.HasUpdate && asset == nil {
@@ -216,11 +223,23 @@ func (m *Manager) Check(ctx context.Context, force bool) CheckResult {
 	return result
 }
 
-// State returns a copy of the progress snapshot.
+// State returns a copy of the progress snapshot. When a download stalls on a
+// blocked socket read, the reported transfer rate decays smoothly to zero so
+// the UI does not display a frozen speed from earlier packets.
 func (m *Manager) State() State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.state.clone()
+	copied := m.state.clone()
+	if copied.Phase == PhaseDownloading && copied.Speed > 0 && !m.lastProgressAt.IsZero() {
+		idle := nowTime().Sub(m.lastProgressAt)
+		switch {
+		case idle >= 3*time.Second:
+			copied.Speed = 0
+		case idle >= time.Second:
+			copied.Speed = int64(math.Round(float64(copied.Speed) * math.Exp(-idle.Seconds())))
+		}
+	}
+	return copied
 }
 
 // Restart reports a successful install that requires the process to restart.
@@ -258,7 +277,7 @@ func (m *Manager) cache(result CheckResult, manifest *Manifest, asset *Asset) {
 	if result.Error != "" && result.Latest == nil {
 		return
 	}
-	m.cached = &cachedCheck{at: time.Now(), result: result, manifest: manifest, asset: asset}
+	m.cached = &cachedCheck{at: time.Now(), result: result.clone(), manifest: manifest, asset: asset}
 }
 
 func (m *Manager) releaseURL(tag string) string {

@@ -1,10 +1,11 @@
 import { defineStore } from 'pinia'
-import { computed, onScopeDispose, ref } from 'vue'
+import { computed, onScopeDispose, shallowRef } from 'vue'
 import { updateApi } from '../api/endpoints'
 import type { UpdateCheckResult, UpdatePhase, UpdateState } from '../api/types'
 import { useToastStore } from './toast'
 
-const STATUS_POLL_MS = 1000
+const DOWNLOAD_POLL_MS = 500
+const STATUS_POLL_MS = 800
 const HEALTH_POLL_MS = 1000
 const RESTART_TIMEOUT_MS = 75_000
 const MAX_STATUS_FAILURES = 3
@@ -19,19 +20,22 @@ const ACTIVE_PHASES: readonly UpdatePhase[] = [
 export const useUpdateStore = defineStore('update', () => {
   const toast = useToastStore()
 
-  const check = ref<UpdateCheckResult | null>(null)
-  const checkError = ref('')
-  const checking = ref(false)
-  const status = ref<UpdateState | null>(null)
-  const applying = ref(false)
-  const waiting = ref(false)
-  const waitError = ref('')
+  const check = shallowRef<UpdateCheckResult | null>(null)
+  const checkError = shallowRef('')
+  const checking = shallowRef(false)
+  const status = shallowRef<UpdateState | null>(null)
+  const fallbackSpeed = shallowRef(0)
+  const applying = shallowRef(false)
+  const waiting = shallowRef(false)
+  const waitError = shallowRef('')
 
   let initialized = false
   let statusTimer = 0
   let healthTimer = 0
   let reloadTimer = 0
   let statusFailures = 0
+  let lastSampleAt = 0
+  let lastSampleBytes = 0
 
   const active = computed(() => {
     const phase = status.value?.phase
@@ -44,6 +48,32 @@ export const useUpdateStore = defineStore('update', () => {
     const current = status.value
     if (!current || !current.total || current.total <= 0) return 0
     return Math.max(0, Math.min(100, Math.round((current.received / current.total) * 100)))
+  })
+
+  const speed = computed(() => {
+    const current = status.value
+    if (!current || current.phase !== 'downloading' || waiting.value) return 0
+    if (typeof current.speed === 'number') return Math.max(0, current.speed)
+    return fallbackSpeed.value
+  })
+
+  const resumedFrom = computed(() => Math.max(0, status.value?.resumed_from ?? 0))
+
+  const resumed = computed(() => Boolean(status.value?.resumed && resumedFrom.value > 0))
+
+  /** 本地已保存的未完成安装包字节数（来自错误快照或检查结果）。 */
+  const cachedBytes = computed(() => {
+    const latest = check.value?.latest
+    if (!latest) return 0
+    const total = latest.asset_size
+    const current = status.value
+    const raw =
+      current?.phase === 'error' && current.tag === latest.tag
+        ? current.received
+        : (latest.downloaded_bytes ?? 0)
+    if (!Number.isFinite(raw) || raw <= 0) return 0
+    if (total > 0 && raw > total) return 0
+    return raw
   })
 
   const phaseLabel = computed(() => {
@@ -110,9 +140,44 @@ export const useUpdateStore = defineStore('update', () => {
     }
   }
 
+  function resetSpeedFallback(initialBytes = 0): void {
+    fallbackSpeed.value = 0
+    lastSampleAt = performance.now()
+    lastSampleBytes = Math.max(0, initialBytes)
+  }
+
+  function updateSpeedFallback(next: UpdateState): void {
+    if (next.phase !== 'downloading') {
+      resetSpeedFallback(0)
+      return
+    }
+    if (typeof next.speed === 'number') {
+      fallbackSpeed.value = 0
+      return
+    }
+    const now = performance.now()
+    if (lastSampleAt <= 0 || next.received < lastSampleBytes) {
+      lastSampleAt = now
+      lastSampleBytes = next.received
+      fallbackSpeed.value = 0
+      return
+    }
+    const dt = (now - lastSampleAt) / 1000
+    if (dt >= 0.25) {
+      const inst = Math.max(0, (next.received - lastSampleBytes) / dt)
+      fallbackSpeed.value =
+        fallbackSpeed.value > 0
+          ? Math.round(fallbackSpeed.value * 0.4 + inst * 0.6)
+          : Math.round(inst)
+      lastSampleAt = now
+      lastSampleBytes = next.received
+    }
+  }
+
   async function refreshStatus(): Promise<UpdateState | null> {
     try {
       const next = await updateApi.status()
+      updateSpeedFallback(next)
       status.value = next
       return next
     } catch {
@@ -145,13 +210,19 @@ export const useUpdateStore = defineStore('update', () => {
     applying.value = true
     statusFailures = 0
     try {
-      status.value = await updateApi.apply(tag)
+      const initial = await updateApi.apply(tag)
+      resetSpeedFallback(initial.received)
+      status.value = initial
     } catch (error) {
       applying.value = false
       return error instanceof Error ? error.message : '无法开始更新'
     }
-    scheduleStatus(600)
+    scheduleStatus(250)
     return ''
+  }
+
+  function nextPollDelay(phase?: UpdatePhase): number {
+    return phase === 'downloading' ? DOWNLOAD_POLL_MS : STATUS_POLL_MS
   }
 
   function scheduleStatus(delay = STATUS_POLL_MS): void {
@@ -165,10 +236,20 @@ export const useUpdateStore = defineStore('update', () => {
     try {
       const next = await updateApi.status()
       statusFailures = 0
+      updateSpeedFallback(next)
       status.value = next
 
       if (next.phase === 'error') {
         applying.value = false
+        if (check.value?.latest && check.value.latest.tag === next.tag) {
+          check.value = {
+            ...check.value,
+            latest: {
+              ...check.value.latest,
+              downloaded_bytes: next.received,
+            },
+          }
+        }
         toast.error('更新失败', next.error || '更新过程中出现错误')
         return
       }
@@ -177,7 +258,7 @@ export const useUpdateStore = defineStore('update', () => {
         return
       }
       if (ACTIVE_PHASES.includes(next.phase)) {
-        scheduleStatus()
+        scheduleStatus(nextPollDelay(next.phase))
         return
       }
       applying.value = false
@@ -187,7 +268,7 @@ export const useUpdateStore = defineStore('update', () => {
         beginWaiting(status.value?.tag || check.value?.latest?.tag || '')
         return
       }
-      scheduleStatus(STATUS_POLL_MS)
+      scheduleStatus(nextPollDelay(status.value?.phase))
     }
   }
 
@@ -290,6 +371,10 @@ export const useUpdateStore = defineStore('update', () => {
     active,
     updating,
     percent,
+    speed,
+    resumed,
+    resumedFrom,
+    cachedBytes,
     phaseLabel,
     initialize,
     checkNow,

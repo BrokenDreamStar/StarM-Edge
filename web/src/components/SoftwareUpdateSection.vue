@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, shallowRef } from 'vue'
 import {
   ArrowUpCircle,
   CircleCheck,
@@ -9,13 +9,13 @@ import {
   TriangleAlert,
 } from 'lucide-vue-next'
 import ConfirmDialog from './ConfirmDialog.vue'
-import { formatBytes, formatDateTime } from '../lib/format'
+import { formatBytes, formatDateTime, formatEta, formatRate } from '../lib/format'
 import { useToastStore } from '../stores/toast'
 import { useUpdateStore } from '../stores/update'
 
 const update = useUpdateStore()
 const toast = useToastStore()
-const confirmOpen = ref(false)
+const confirmOpen = shallowRef(false)
 const version = __APP_VERSION__
 
 const current = computed(() => update.check?.current ?? null)
@@ -41,17 +41,71 @@ const statusError = computed(() => {
   return ''
 })
 
-const progressText = computed(() => {
+const isDownloading = computed(
+  () => !update.waiting && update.status?.phase === 'downloading',
+)
+
+const hasPartialInError = computed(() => {
+  const state = update.status
+  return (
+    !update.waiting &&
+    state?.phase === 'error' &&
+    state.received > 0 &&
+    Boolean(state.total && state.received < state.total)
+  )
+})
+
+const assetSizeLabel = computed(() => {
+  const size = latest.value?.asset_size ?? 0
+  return size > 0 ? formatBytes(size) : ''
+})
+
+const cachedHintLabel = computed(() => {
+  const cached = update.cachedBytes
+  if (cached <= 0 || update.updating) return ''
+  const total = latest.value?.asset_size ?? 0
+  if (total > 0 && cached < total) {
+    return `已缓存 ${formatBytes(cached)} / ${formatBytes(total)}（支持断点续传）`
+  }
+  return `已缓存 ${formatBytes(cached)}（支持断点续传）`
+})
+
+const downloadBytesText = computed(() => {
+  const state = update.status
+  if (!state) return ''
+  const total = state.total ? formatBytes(state.total) : '—'
+  return `${formatBytes(state.received)} / ${total}`
+})
+
+const resumeOriginText = computed(() =>
+  update.resumed ? `自 ${formatBytes(update.resumedFrom)} 续传` : '',
+)
+
+const downloadSpeedText = computed(() => {
+  if (!isDownloading.value) return ''
+  if (update.speed > 0) return formatRate(update.speed)
+  const state = update.status
+  if (!state || state.received <= update.resumedFrom) return '正在连接…'
+  return '0 B/s'
+})
+
+const downloadEtaText = computed(() => {
+  if (!isDownloading.value || update.speed <= 0) return ''
+  const state = update.status
+  if (!state?.total || state.total <= state.received) return ''
+  return formatEta(state.total - state.received, update.speed)
+})
+
+const phaseDetailText = computed(() => {
   const state = update.status
   if (update.waiting) return '管理服务正在重启，页面连接会短暂中断。'
-  if (!state) return ''
-  if (state.phase === 'downloading') {
-    const total = state.total ? formatBytes(state.total) : '—'
-    return `${formatBytes(state.received)} / ${total}`
-  }
+  if (!state || state.phase === 'downloading') return ''
   if (state.phase === 'verifying') return '归档已下载，正在校验 sha256 与可执行文件。'
   if (state.phase === 'installing') return '校验通过，正在写入并替换当前程序文件。'
   if (state.phase === 'restarting') return '新版本已就位，正在重启管理服务。'
+  if (hasPartialInError.value) {
+    return `已保存下载进度 ${downloadBytesText.value}（${update.percent}%），重试时将从断点继续下载。`
+  }
   return ''
 })
 
@@ -75,16 +129,30 @@ function openConfirm(): void {
   confirmOpen.value = true
 }
 
-async function confirmApply(): Promise<void> {
-  const target = latest.value
-  if (!target) return
-  confirmOpen.value = false
-  const error = await update.apply(target.tag)
+async function startUpdate(tag: string): Promise<void> {
+  const resuming = update.cachedBytes > 0
+  const error = await update.apply(tag)
   if (error) {
     toast.error('无法开始更新', error)
     return
   }
-  toast.info('已开始更新', `正在下载 ${target.tag}`)
+  toast.info(
+    resuming ? '已继续下载' : '已开始更新',
+    resuming ? `正在从断点续传 ${tag}` : `正在下载 ${tag}`,
+  )
+}
+
+async function confirmApply(): Promise<void> {
+  const target = latest.value
+  if (!target) return
+  confirmOpen.value = false
+  await startUpdate(target.tag)
+}
+
+async function resumeDownload(): Promise<void> {
+  const target = latest.value
+  if (!target || !canApply.value) return
+  await startUpdate(target.tag)
 }
 </script>
 
@@ -150,6 +218,10 @@ async function confirmApply(): Promise<void> {
             </p>
             <p class="mt-0.5 text-[11px] text-base-content/55">
               发布于 {{ latest.published_at ? formatDateTime(latest.published_at) : '—' }}
+              <span v-if="assetSizeLabel"> · 安装包 <span class="mono">{{ assetSizeLabel }}</span></span>
+            </p>
+            <p v-if="cachedHintLabel" class="mt-0.5 text-[11px] text-primary/85">
+              {{ cachedHintLabel }}
             </p>
             <a
               class="link link-hover mt-1 inline-flex items-center gap-1 text-[11px] text-primary"
@@ -216,21 +288,49 @@ async function confirmApply(): Promise<void> {
             <LoaderCircle v-if="update.updating" class="size-4 shrink-0 animate-spin text-primary" />
             <TriangleAlert v-else-if="statusError" class="size-4 shrink-0 text-error" />
             <span class="text-[13px] font-medium">{{ update.phaseLabel }}</span>
+            <span
+              v-if="isDownloading && update.resumed"
+              class="badge badge-primary badge-soft badge-xs"
+            >
+              断点续传
+            </span>
           </div>
-          <span v-if="update.status?.phase === 'downloading'" class="mono text-[11px] text-base-content/55">
+          <span
+            v-if="isDownloading || hasPartialInError"
+            class="mono text-[12px] font-medium tabular-nums text-base-content/70"
+          >
             {{ update.percent }}%
           </span>
         </div>
 
         <progress
-          v-if="update.status?.phase === 'downloading'"
-          class="progress progress-primary mt-3 w-full"
+          v-if="isDownloading || hasPartialInError"
+          class="progress mt-2.5 w-full"
+          :class="hasPartialInError ? 'progress-warning' : 'progress-primary'"
           :value="update.percent"
           max="100"
         ></progress>
 
-        <p v-if="progressText" class="mt-2 text-[11px] leading-relaxed text-base-content/55">
-          {{ progressText }}
+        <div
+          v-if="isDownloading"
+          class="mt-2 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-base-content/55"
+        >
+          <p class="min-w-0">
+            <span class="mono tabular-nums">{{ downloadBytesText }}</span>
+            <span v-if="resumeOriginText" class="text-base-content/45">
+              · {{ resumeOriginText }}
+            </span>
+          </p>
+          <p class="flex items-center gap-1.5 tabular-nums">
+            <span class="mono font-medium text-base-content/80">{{ downloadSpeedText }}</span>
+            <span v-if="downloadEtaText" class="text-base-content/45">
+              · 剩余约 {{ downloadEtaText }}
+            </span>
+          </p>
+        </div>
+
+        <p v-else-if="phaseDetailText" class="mt-2 text-[11px] leading-relaxed text-base-content/55">
+          {{ phaseDetailText }}
         </p>
         <p v-if="update.waiting" class="mt-1 text-[11px] leading-relaxed text-base-content/50">
           服务恢复后页面会自动刷新，无需重复点击。
@@ -239,9 +339,19 @@ async function confirmApply(): Promise<void> {
         <div v-if="statusError" role="alert" class="alert alert-error alert-soft mt-3 py-2.5 text-xs">
           <TriangleAlert class="size-4 shrink-0" />
           <span>{{ statusError }}</span>
-          <button type="button" class="btn btn-ghost btn-xs shrink-0" @click="checkNow">
-            重新检查
-          </button>
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              v-if="hasPartialInError && canApply"
+              type="button"
+              class="btn btn-neutral btn-xs"
+              @click="resumeDownload"
+            >
+              继续下载
+            </button>
+            <button type="button" class="btn btn-ghost btn-xs" @click="checkNow">
+              重新检查
+            </button>
+          </div>
         </div>
 
         <div v-if="update.waitError" role="alert" class="alert alert-error alert-soft mt-3 py-2.5 text-xs">
@@ -268,6 +378,9 @@ async function confirmApply(): Promise<void> {
           <span class="mono">{{ currentTag }}</span>
           更新到
           <span class="mono">{{ latest?.tag }}</span>。
+        </p>
+        <p v-if="cachedHintLabel" class="text-[12px] leading-relaxed text-primary">
+          检测到本地{{ cachedHintLabel }}，确认后将从上次中断的位置继续下载。
         </p>
         <div role="alert" class="alert alert-warning alert-soft py-2.5 text-xs">
           <TriangleAlert class="size-4 shrink-0" />
