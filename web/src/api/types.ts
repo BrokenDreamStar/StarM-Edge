@@ -138,10 +138,12 @@ export interface FrpServerConfig {
 export interface FrpProxyConfig {
   name: string
   type: 'tcp' | 'udp' | 'http' | 'https' | 'stcp'
+  localIP?: string
   localPort: number
   remotePort?: number
   customDomains?: string[]
-  subDomain?: string
+  subdomain?: string
+  hostHeaderRewrite?: string
   secretKey?: string
 }
 

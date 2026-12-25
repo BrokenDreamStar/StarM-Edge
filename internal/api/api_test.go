@@ -463,10 +463,51 @@ func TestTunnelValidationAndFrontendFallback(t *testing.T) {
 		"enabled":     false,
 		"tunnel_type": "frp",
 		"server_cfg":  map[string]any{"server_addr": "frp.example.com", "server_port": 7000},
-		"proxies_cfg": []map[string]any{},
+		"proxies_cfg": []map[string]any{
+			{
+				"name":       "nas-tcp",
+				"type":       "tcp",
+				"localIP":    "192.168.1.50",
+				"localPort":  5000,
+				"remotePort": 15000,
+			},
+			{
+				"name":              "router-http",
+				"type":              "http",
+				"localIP":           "192.168.1.1",
+				"localPort":         80,
+				"customDomains":     []string{"router.example.com"},
+				"hostHeaderRewrite": "192.168.1.1",
+			},
+			{
+				"name":      "nas-https",
+				"type":      "https",
+				"localIP":   "[fd00::10]",
+				"localPort": 5001,
+				"subdomain": "nas",
+			},
+		},
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("tunnel status=%d message=%s", status, env.Message)
+	}
+
+	for _, badProxy := range []map[string]any{
+		{"name": "with-port", "type": "tcp", "localIP": "192.168.1.50:8080", "localPort": 8080, "remotePort": 18080},
+		{"name": "with-scheme", "type": "tcp", "localIP": "http://192.168.1.50", "localPort": 8080, "remotePort": 18080},
+		{"name": "no-domain", "type": "http", "localIP": "192.168.1.50", "localPort": 8080},
+		{"name": "bad-sub", "type": "http", "localIP": "192.168.1.50", "localPort": 8080, "subdomain": "a.b"},
+	} {
+		status, env = doJSON(t, ts, http.MethodPost, "/api/v1/tunnels", token, map[string]any{
+			"name":        "bad-frp",
+			"enabled":     false,
+			"tunnel_type": "frp",
+			"server_cfg":  map[string]any{"server_addr": "frp.example.com", "server_port": 7000},
+			"proxies_cfg": []map[string]any{badProxy},
+		})
+		if status != http.StatusBadRequest {
+			t.Fatalf("expected 400 for proxy %v, got status=%d message=%s", badProxy, status, env.Message)
+		}
 	}
 
 	status, env = doJSON(t, ts, http.MethodPost, "/api/v1/tunnels", token, map[string]any{

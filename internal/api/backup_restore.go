@@ -308,23 +308,8 @@ func validateBackupTunnel(row *model.Tunnel, providers map[uint]backupProvider) 
 		if err := json.Unmarshal([]byte(row.ProxiesCfg), &proxies); err != nil {
 			return backupInvalid("FRP 隧道 %q 的代理配置必须是 JSON 数组", row.Name)
 		}
-		allowed := map[string]bool{"tcp": true, "udp": true, "http": true, "https": true, "stcp": true}
-		for _, proxy := range proxies {
-			name, _ := proxy["name"].(string)
-			proxyType, _ := proxy["type"].(string)
-			if strings.TrimSpace(name) == "" || !allowed[proxyType] {
-				return backupInvalid("FRP 隧道 %q 的每个代理都需要名称和有效类型", row.Name)
-			}
-			localPort, _ := proxy["localPort"].(float64)
-			if localPort < 1 || localPort > 65535 {
-				return backupInvalid("FRP 隧道 %q 的代理本地端口必须在 1 到 65535 之间", row.Name)
-			}
-			if proxyType == "tcp" || proxyType == "udp" {
-				remotePort, _ := proxy["remotePort"].(float64)
-				if remotePort < 1 || remotePort > 65535 {
-					return backupInvalid("FRP 隧道 %q 的代理远程端口必须在 1 到 65535 之间", row.Name)
-				}
-			}
+		if err := validateFRPProxies(proxies, false); err != nil {
+			return backupInvalid("FRP 隧道 %q 配置无效：%s", row.Name, err.Error())
 		}
 	case "cf_tunnel":
 		var server cfTunnelServer

@@ -72,7 +72,11 @@ function hideRailTooltip(): void {
 
 function onDesktopChange(event: MediaQueryListEvent): void {
   isDesktop.value = event.matches
-  if (!event.matches) hideRailTooltip()
+  if (event.matches) {
+    navOpen.value = false
+  } else {
+    hideRailTooltip()
+  }
 }
 
 watch(

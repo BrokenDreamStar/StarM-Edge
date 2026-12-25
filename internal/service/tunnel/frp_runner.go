@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"time"
 
@@ -127,6 +128,8 @@ func newFRPConfigBuilder(row model.Tunnel) (func() (*v1.ClientCommonConfig, *sou
 	proxyCfgs := make([]v1.ProxyConfigurer, 0, len(typed))
 	for _, item := range typed {
 		if item.ProxyConfigurer != nil {
+			base := item.ProxyConfigurer.GetBaseConfig()
+			base.LocalIP = normalizeFRPLocalIP(base.LocalIP)
 			proxyCfgs = append(proxyCfgs, item.ProxyConfigurer)
 		}
 	}
@@ -155,6 +158,17 @@ func cleanFRPError(err error) string {
 		msg = msg[:i]
 	}
 	return strings.TrimSpace(msg)
+}
+
+func normalizeFRPLocalIP(raw string) string {
+	ip := strings.TrimSpace(raw)
+	if strings.HasPrefix(ip, "[") && strings.HasSuffix(ip, "]") {
+		inner := ip[1 : len(ip)-1]
+		if net.ParseIP(inner) != nil {
+			return inner
+		}
+	}
+	return ip
 }
 
 func boolPtr(value bool) *bool {

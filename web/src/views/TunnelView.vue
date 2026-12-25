@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
 import {
@@ -28,18 +28,25 @@ import { formatRelative } from '../lib/format'
 import type { Tunnel, TunnelType } from '../api/types'
 
 interface FrpRow {
+  uid: number
   name: string
   type: 'tcp' | 'udp' | 'http' | 'https' | 'stcp'
+  localIP: string
   localPort: string
   remotePort: string
   domains: string
+  subdomain: string
+  hostHeaderRewrite: string
   secretKey: string
 }
 
 interface CfRow {
+  uid: number
   hostname: string
   service: string
 }
+
+let nextRowUid = 1
 
 const route = useRoute()
 const tunnels = useTunnelStore()
@@ -69,8 +76,8 @@ const drawerTitle = computed(() => {
   return `${action}${mode.value ? ' ' : ''}${modeLabel.value}`
 })
 
-const keyword = ref('')
-const filter = ref<'all' | 'on' | 'off'>('all')
+const keyword = shallowRef('')
+const filter = shallowRef<'all' | 'on' | 'off'>('all')
 
 const filters = [
   { value: 'all', label: '全部' },
@@ -87,11 +94,11 @@ const listColumns = [
   { label: '操作', align: 'center' as const },
 ]
 
-const drawerOpen = ref(false)
-const editingId = ref<number | null>(null)
-const saving = ref(false)
-const removing = ref(false)
-const confirmRemove = ref(false)
+const drawerOpen = shallowRef(false)
+const editingId = shallowRef<number | null>(null)
+const saving = shallowRef(false)
+const removing = shallowRef(false)
+const confirmRemove = shallowRef(false)
 
 const form = reactive({
   name: '',
@@ -128,7 +135,11 @@ const visible = computed(() => {
     if (filter.value === 'on' && !item.enabled) return false
     if (filter.value === 'off' && item.enabled) return false
     if (!term) return true
-    return item.name.toLowerCase().includes(term)
+    return (
+      item.name.toLowerCase().includes(term) ||
+      serverSummary(item).toLowerCase().includes(term) ||
+      proxySummary(item).some((line) => line.toLowerCase().includes(term))
+    )
   })
 })
 
@@ -182,15 +193,27 @@ function proxyRows(tunnel: Tunnel): Array<Record<string, unknown>> {
     : []
 }
 
+function formatFrpTarget(rawIP: unknown, rawPort: unknown): string {
+  const ip = String(rawIP ?? '').trim() || '127.0.0.1'
+  const port = String(rawPort ?? '')
+  return ip.includes(':') ? `[${ip}]:${port}` : `${ip}:${port}`
+}
+
 function proxySummary(tunnel: Tunnel): string[] {
   return proxyRows(tunnel).map((row) => {
     if (tunnel.tunnel_type === 'frp') {
-      const remote = row.remotePort ? `:${row.remotePort}` : ''
-      const domains =
+      const kind = String(row.type ?? '').toUpperCase()
+      const target = formatFrpTarget(row.localIP, row.localPort)
+      if ((row.type === 'tcp' || row.type === 'udp') && row.remotePort) {
+        return `${row.name} · ${kind} :${row.remotePort} → ${target}`
+      }
+      const customDomain =
         Array.isArray(row.customDomains) && row.customDomains.length
           ? String(row.customDomains[0])
           : ''
-      return `${row.name} · ${String(row.type).toUpperCase()} :${row.localPort}${remote}${domains ? ` @ ${domains}` : ''}`
+      const sub = String(row.subdomain ?? row.subDomain ?? '').trim()
+      const domainLabel = customDomain || (sub ? `${sub}.*` : '')
+      return `${row.name} · ${kind} ${target}${domainLabel ? ` @ ${domainLabel}` : ''}`
     }
     return `${row.hostname} → ${row.service}`
   })
@@ -214,29 +237,136 @@ function resetForm(): void {
 }
 
 function emptyFrpRow(): FrpRow {
-  return { name: '', type: 'tcp', localPort: '', remotePort: '', domains: '', secretKey: '' }
+  return {
+    uid: nextRowUid++,
+    name: '',
+    type: 'tcp',
+    localIP: '',
+    localPort: '',
+    remotePort: '',
+    domains: '',
+    subdomain: '',
+    hostHeaderRewrite: '',
+    secretKey: '',
+  }
 }
 
 function parsePort(value: string): number | null {
-  const port = Number(value)
+  const trimmed = String(value ?? '').trim()
+  if (!trimmed) return null
+  const port = Number(trimmed)
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null
 }
 
-function frpPortError(): string | null {
-  for (const row of frpRows.value) {
-    if (!row.name.trim()) continue
+function parseDomains(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function isFrpRowTouched(row: FrpRow): boolean {
+  return Boolean(
+    row.name.trim() ||
+      row.localIP.trim() ||
+      String(row.localPort ?? '').trim() ||
+      String(row.remotePort ?? '').trim() ||
+      row.domains.trim() ||
+      row.subdomain.trim() ||
+      row.hostHeaderRewrite.trim() ||
+      row.secretKey.trim(),
+  )
+}
+
+function normalizeFrpTarget(row: FrpRow): void {
+  let raw = row.localIP.trim()
+  if (!raw) {
+    row.localIP = ''
+    return
+  }
+  if (/^https?:\/\/[^/?#]+\/?$/i.test(raw)) {
+    raw = raw.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+  }
+  const ipv6WithPort = raw.match(/^\[([^\]]+)\]:(\d{1,5})$/)
+  if (ipv6WithPort) {
+    const [, host, port] = ipv6WithPort
+    if (host && port && parsePort(port) !== null) {
+      row.localIP = host
+      row.localPort = port
+      return
+    }
+  }
+  const ipv6Only = raw.match(/^\[([^\]]+)\]$/)
+  if (ipv6Only?.[1]) {
+    row.localIP = ipv6Only[1]
+    return
+  }
+  const firstColon = raw.indexOf(':')
+  if (firstColon > 0 && firstColon === raw.lastIndexOf(':')) {
+    const host = raw.slice(0, firstColon).trim()
+    const port = raw.slice(firstColon + 1).trim()
+    if (host && parsePort(port) !== null) {
+      row.localIP = host
+      row.localPort = port
+      return
+    }
+  }
+  row.localIP = raw
+}
+
+function frpRuleError(): string | null {
+  const seen = new Set<string>()
+  for (const [index, row] of frpRows.value.entries()) {
+    normalizeFrpTarget(row)
+    if (!isFrpRowTouched(row)) continue
+    const name = row.name.trim()
+    if (!name) {
+      return `请填写规则 ${index + 1} 的规则名称`
+    }
+    if (seen.has(name)) {
+      return `代理规则名称「${name}」不能重复`
+    }
+    seen.add(name)
+
+    const ip = row.localIP.trim()
+    if (ip) {
+      if (ip.includes('://') || /[\s/?#@]/.test(ip)) {
+        return `规则「${name}」的目标地址只需填写内网 IP 或主机名（不含协议与路径）`
+      }
+      const firstColon = ip.indexOf(':')
+      if (firstColon >= 0 && firstColon === ip.lastIndexOf(':')) {
+        return `规则「${name}」的目标地址不能包含端口，请将端口填在目标端口中`
+      }
+    }
+
     if (parsePort(row.localPort) === null) {
-      return `规则「${row.name.trim()}」的本地端口无效`
+      return `规则「${name}」的目标端口必须在 1 到 65535 之间`
     }
     if ((row.type === 'tcp' || row.type === 'udp') && parsePort(row.remotePort) === null) {
-      return `规则「${row.name.trim()}」的远程端口无效`
+      return `规则「${name}」的远程端口必须在 1 到 65535 之间`
+    }
+    if (row.type === 'http' || row.type === 'https') {
+      const domains = parseDomains(row.domains)
+      const sub = row.subdomain.trim()
+      if (!domains.length && !sub) {
+        return `规则「${name}」需要填写绑定域名或子域名`
+      }
+      if (sub && /[.*\s/]/.test(sub)) {
+        return `规则「${name}」的子域名只需填写前缀（不能包含 . 或 *）`
+      }
+      if (row.type === 'http') {
+        const rewrite = row.hostHeaderRewrite.trim()
+        if (rewrite && (rewrite.includes('://') || /[\s/]/.test(rewrite))) {
+          return `规则「${name}」的 Host 请求头改写只需填写主机名或 IP`
+        }
+      }
     }
   }
   return null
 }
 
 function emptyCfRow(): CfRow {
-  return { hostname: '', service: '' }
+  return { uid: nextRowUid++, hostname: '', service: '' }
 }
 
 function openCreate(): void {
@@ -265,15 +395,20 @@ function openEdit(tunnel: Tunnel): void {
   for (const row of proxyRows(tunnel)) {
     if (tunnel.tunnel_type === 'frp') {
       frpRows.value.push({
+        uid: nextRowUid++,
         name: String(row.name ?? ''),
         type: (row.type as FrpRow['type']) ?? 'tcp',
+        localIP: String(row.localIP ?? ''),
         localPort: Number(row.localPort) > 0 ? String(row.localPort) : '',
         remotePort: Number(row.remotePort) > 0 ? String(row.remotePort) : '',
         domains: Array.isArray(row.customDomains) ? row.customDomains.join(', ') : '',
+        subdomain: String(row.subdomain ?? row.subDomain ?? ''),
+        hostHeaderRewrite: String(row.hostHeaderRewrite ?? ''),
         secretKey: String(row.secretKey ?? ''),
       })
     } else {
       cfRows.value.push({
+        uid: nextRowUid++,
         hostname: String(row.hostname ?? ''),
         service: String(row.service ?? ''),
       })
@@ -321,15 +456,21 @@ function buildPayload(): {
           type: row.type,
           localPort: Number(row.localPort),
         }
+        const localIP = row.localIP.trim()
+        if (localIP) {
+          payload.localIP = localIP
+        }
         if (row.type === 'tcp' || row.type === 'udp') {
           payload.remotePort = Number(row.remotePort)
         }
         if (row.type === 'http' || row.type === 'https') {
-          const domains = row.domains
-            .split(',')
-            .map((item) => item.trim())
-            .filter(Boolean)
+          const domains = parseDomains(row.domains)
           if (domains.length) payload.customDomains = domains
+          const sub = row.subdomain.trim()
+          if (sub) payload.subdomain = sub
+          if (row.type === 'http' && row.hostHeaderRewrite.trim()) {
+            payload.hostHeaderRewrite = row.hostHeaderRewrite.trim()
+          }
         }
         if (row.type === 'stcp' && row.secretKey.trim()) {
           payload.secretKey = row.secretKey.trim()
@@ -368,7 +509,7 @@ async function save(): Promise<void> {
     return
   }
   if (isFrp(form.tunnel_type)) {
-    const issue = frpPortError()
+    const issue = frpRuleError()
     if (issue) {
       toast.warning('请检查表单', issue)
       return
@@ -464,7 +605,7 @@ watch(
           v-model="keyword"
           type="search"
           class="grow bg-transparent outline-none"
-          placeholder="搜索隧道名称"
+          placeholder="搜索隧道、服务端或目标地址"
         />
       </label>
 
@@ -505,7 +646,7 @@ watch(
         scopedItems.length
           ? '换个关键词或筛选条件试试。'
           : isFrp(mode ?? 'frp')
-            ? '连接自建 frps 服务端，把内网端口映射到公网。'
+            ? '连接自建 frps 服务端，把本机或局域网内其他主机的应用映射到公网。'
             : '通过 Cloudflare Zero Trust 暴露内网服务，无需开放入站端口。'
       "
     >
@@ -736,14 +877,17 @@ watch(
 
           <fieldset>
             <legend class="field-label">代理规则</legend>
+            <p class="mb-2.5 -mt-0.5 text-[11px] leading-relaxed text-base-content/50">
+              目标地址留空默认代理本机（127.0.0.1），填写局域网 IP 或主机名（如 192.168.1.50）即可代理内网其他机器上的应用。
+            </p>
             <div class="space-y-2.5">
               <div
                 v-for="(row, index) in frpRows"
-                :key="index"
-                class="rounded-field border border-base-300 p-3"
+                :key="row.uid"
+                class="space-y-2.5 rounded-field border border-base-300 p-3"
               >
-                <div class="mb-2 flex items-center justify-between">
-                  <span class="text-[10.5px] text-base-content/50">规则 {{ index + 1 }}</span>
+                <div class="flex items-center justify-between">
+                  <span class="text-[10.5px] font-medium text-base-content/50">规则 {{ index + 1 }}</span>
                   <button
                     type="button"
                     class="btn btn-ghost btn-xs btn-square text-base-content/55 hover:text-error"
@@ -753,55 +897,109 @@ watch(
                     <X class="size-3.5" />
                   </button>
                 </div>
-                <div class="flex flex-wrap items-center gap-2">
+
+                <div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_7.5rem]">
+                  <label class="block min-w-0">
+                    <span class="mb-1 block text-[11px] text-base-content/55">规则名称</span>
+                    <input
+                      v-model="row.name"
+                      type="text"
+                      class="input input-bordered input-sm w-full"
+                      placeholder="例如 nas-web"
+                    />
+                  </label>
+                  <label class="block min-w-0">
+                    <span class="mb-1 block text-[11px] text-base-content/55">协议类型</span>
+                    <select
+                      v-model="row.type"
+                      class="select select-bordered select-sm w-full"
+                    >
+                      <option v-for="type in frpTypes" :key="type.value" :value="type.value">
+                        {{ type.label }}
+                      </option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_8.5rem]">
+                  <label class="block min-w-0">
+                    <span class="mb-1 block text-[11px] text-base-content/55">目标地址（内网 IP / 主机名）</span>
+                    <input
+                      v-model="row.localIP"
+                      type="text"
+                      class="input input-bordered input-sm mono w-full"
+                      placeholder="默认 127.0.0.1，如 192.168.1.50"
+                      @blur="normalizeFrpTarget(row)"
+                    />
+                  </label>
+                  <label class="block min-w-0">
+                    <span class="mb-1 block text-[11px] text-base-content/55">目标端口</span>
+                    <input
+                      v-model="row.localPort"
+                      type="number"
+                      inputmode="numeric"
+                      min="1"
+                      max="65535"
+                      class="input input-bordered input-sm mono w-full"
+                      placeholder="如 8080"
+                    />
+                  </label>
+                </div>
+
+                <label v-if="row.type === 'tcp' || row.type === 'udp'" class="block min-w-0">
+                  <span class="mb-1 block text-[11px] text-base-content/55">远程端口（frps 公网端口）</span>
                   <input
-                    v-model="row.name"
-                    type="text"
-                    class="input input-bordered input-sm w-36 shrink-0"
-                    placeholder="规则名称"
-                  />
-                  <select
-                    v-model="row.type"
-                    class="select select-bordered select-sm w-24 shrink-0"
-                  >
-                    <option v-for="type in frpTypes" :key="type.value" :value="type.value">
-                      {{ type.label }}
-                    </option>
-                  </select>
-                  <input
-                    v-model="row.localPort"
-                    type="number"
-                    inputmode="numeric"
-                    min="1"
-                    max="65535"
-                    class="input input-bordered input-sm mono min-w-24 flex-1"
-                    placeholder="本地端口"
-                  />
-                  <input
-                    v-if="row.type === 'tcp' || row.type === 'udp'"
                     v-model="row.remotePort"
                     type="number"
                     inputmode="numeric"
                     min="1"
                     max="65535"
-                    class="input input-bordered input-sm mono min-w-24 flex-1"
-                    placeholder="远程端口"
+                    class="input input-bordered input-sm mono w-full"
+                    placeholder="frps 对外监听端口，如 18080"
                   />
+                </label>
+
+                <template v-else-if="row.type === 'http' || row.type === 'https'">
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+                    <label class="block min-w-0">
+                      <span class="mb-1 block text-[11px] text-base-content/55">绑定域名</span>
+                      <input
+                        v-model="row.domains"
+                        type="text"
+                        class="input input-bordered input-sm mono w-full"
+                        placeholder="nas.example.com，多个用逗号分隔"
+                      />
+                    </label>
+                    <label class="block min-w-0">
+                      <span class="mb-1 block text-[11px] text-base-content/55">子域名（可选）</span>
+                      <input
+                        v-model="row.subdomain"
+                        type="text"
+                        class="input input-bordered input-sm mono w-full"
+                        placeholder="如 nas（需 frps 支持）"
+                      />
+                    </label>
+                  </div>
+                  <label v-if="row.type === 'http'" class="block min-w-0">
+                    <span class="mb-1 block text-[11px] text-base-content/55">Host 请求头改写（可选）</span>
+                    <input
+                      v-model="row.hostHeaderRewrite"
+                      type="text"
+                      class="input input-bordered input-sm mono w-full"
+                      placeholder="局域网设备校验 Host 时可填其内网 IP，如 192.168.1.50"
+                    />
+                  </label>
+                </template>
+
+                <label v-else class="block min-w-0">
+                  <span class="mb-1 block text-[11px] text-base-content/55">STCP 访问密钥</span>
                   <input
-                    v-else-if="row.type === 'http' || row.type === 'https'"
-                    v-model="row.domains"
-                    type="text"
-                    class="input input-bordered input-sm mono min-w-36 flex-[1.6]"
-                    placeholder="绑定域名，多个用逗号分隔"
-                  />
-                  <input
-                    v-else
                     v-model="row.secretKey"
                     type="password"
-                    class="input input-bordered input-sm mono min-w-36 flex-[1.6]"
-                    placeholder="STCP 密钥"
+                    class="input input-bordered input-sm mono w-full"
+                    placeholder="与访问端一致的 secretKey"
                   />
-                </div>
+                </label>
               </div>
               <button type="button" class="btn btn-ghost btn-sm gap-1" @click="addFrpRow">
                 <Plus class="size-3.5" />
@@ -859,7 +1057,7 @@ watch(
             <div class="space-y-2.5">
               <div
                 v-for="(row, index) in cfRows"
-                :key="index"
+                :key="row.uid"
                 class="rounded-field border border-base-300 p-3"
               >
                 <div class="mb-2 flex items-center justify-between">

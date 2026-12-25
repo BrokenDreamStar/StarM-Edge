@@ -2,6 +2,7 @@
 
 @plugin "daisyui" {
   themes: false;
+  exclude: rootscrollgutter;
 }
 
 /* ── 浅色主题：纸白 #ffffff + 墨色 #111317 + 亮蓝 #3d5afe ──── */
@@ -179,9 +180,24 @@
 }
 
 @layer base {
+  :root {
+    --root-bg: var(--page-bg);
+    --page-has-backdrop: var(--page-scroll-lock) 1;
+    --page-scroll-bg: var(--page-scroll-lock)
+      color-mix(
+        in srgb,
+        var(--root-bg, transparent),
+        oklch(0% 0 0) calc(var(--page-has-backdrop, 0) * 40%)
+      );
+    background-image: var(--page-scroll-lock)
+      linear-gradient(var(--root-bg, transparent), var(--root-bg, transparent));
+    transition: var(--page-scroll-lock) background-color 0.3s ease-out;
+  }
+
   html {
     -webkit-text-size-adjust: 100%;
     scroll-padding-top: 1rem;
+    scrollbar-gutter: stable;
   }
 
   body {
@@ -201,27 +217,6 @@
   :focus-visible {
     outline: 2px solid var(--color-primary);
     outline-offset: 2px;
-  }
-
-  ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background: color-mix(in oklab, var(--color-base-content) 15%, transparent);
-    border: 3px solid transparent;
-    background-clip: content-box;
-    border-radius: 999px;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in oklab, var(--color-base-content) 26%, transparent);
-    background-clip: content-box;
   }
 }
 

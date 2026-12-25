@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -170,23 +172,8 @@ func (s *Server) applyTunnelInput(row model.Tunnel, input tunnelInput) (model.Tu
 		if err := json.Unmarshal(input.ProxiesCfg, &proxies); err != nil {
 			return row, fmtError("FRP 代理配置必须是 JSON 数组")
 		}
-		allowed := map[string]bool{"tcp": true, "udp": true, "http": true, "https": true, "stcp": true}
-		for _, proxy := range proxies {
-			name, _ := proxy["name"].(string)
-			proxyType, _ := proxy["type"].(string)
-			if strings.TrimSpace(name) == "" || !allowed[proxyType] {
-				return row, fmtError("每个 FRP 代理都需要名称和有效类型（tcp、udp、http、https、stcp）")
-			}
-			localPort, _ := proxy["localPort"].(float64)
-			if localPort < 1 || localPort > 65535 {
-				return row, fmtError("每个 FRP 代理的本地端口必须在 1 到 65535 之间")
-			}
-			if proxyType == "tcp" || proxyType == "udp" {
-				remotePort, _ := proxy["remotePort"].(float64)
-				if remotePort < 1 || remotePort > 65535 {
-					return row, fmtError("TCP/UDP FRP 代理的远程端口必须在 1 到 65535 之间")
-				}
-			}
+		if err := validateFRPProxies(proxies, true); err != nil {
+			return row, err
 		}
 	case "cf_tunnel":
 		var server cfTunnelServer
@@ -221,6 +208,114 @@ func (s *Server) applyTunnelInput(row model.Tunnel, input tunnelInput) (model.Tu
 		row.Enabled = *input.Enabled
 	}
 	return row, nil
+}
+
+func validateFRPProxies(proxies []map[string]any, strict bool) error {
+	allowed := map[string]bool{"tcp": true, "udp": true, "http": true, "https": true, "stcp": true}
+	seenNames := make(map[string]bool, len(proxies))
+	for _, proxy := range proxies {
+		rawName, _ := proxy["name"].(string)
+		name := strings.TrimSpace(rawName)
+		proxyType, _ := proxy["type"].(string)
+		if name == "" || !allowed[proxyType] {
+			return fmtError("每个 FRP 代理都需要名称和有效类型（tcp、udp、http、https、stcp）")
+		}
+		if strict {
+			if seenNames[name] {
+				return fmt.Errorf("FRP 代理规则名称 %q 不能重复", name)
+			}
+			seenNames[name] = true
+		}
+		if err := validateFRPLocalIP(proxy["localIP"]); err != nil {
+			return err
+		}
+		localPort, _ := proxy["localPort"].(float64)
+		if localPort < 1 || localPort > 65535 {
+			return fmtError("每个 FRP 代理的目标端口必须在 1 到 65535 之间")
+		}
+		switch proxyType {
+		case "tcp", "udp":
+			remotePort, _ := proxy["remotePort"].(float64)
+			if remotePort < 1 || remotePort > 65535 {
+				return fmtError("TCP/UDP FRP 代理的远程端口必须在 1 到 65535 之间")
+			}
+		case "http", "https":
+			if strict {
+				if err := validateFRPDomains(proxy); err != nil {
+					return err
+				}
+			}
+			if rawRewrite, exists := proxy["hostHeaderRewrite"]; exists && rawRewrite != nil {
+				rewrite, ok := rawRewrite.(string)
+				if !ok || strings.Contains(strings.TrimSpace(rewrite), "://") || strings.ContainsAny(strings.TrimSpace(rewrite), " \t\r\n/") {
+					return fmtError("FRP Host 请求头改写只需填写主机名或 IP")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateFRPLocalIP(raw any) error {
+	if raw == nil {
+		return nil
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return fmtError("FRP 代理的目标地址格式无效")
+	}
+	ip := strings.TrimSpace(value)
+	if ip == "" {
+		return nil
+	}
+	if strings.Contains(ip, "://") || strings.ContainsAny(ip, " \t\r\n/?#@") {
+		return fmtError("FRP 代理的目标地址只需填写 IP 或主机名（不含协议与路径）")
+	}
+	if strings.HasPrefix(ip, "[") && strings.HasSuffix(ip, "]") {
+		inner := ip[1 : len(ip)-1]
+		if net.ParseIP(inner) == nil {
+			return fmtError("FRP 代理的 IPv6 目标地址格式无效")
+		}
+		return nil
+	}
+	if net.ParseIP(ip) == nil && strings.Contains(ip, ":") {
+		return fmtError("FRP 代理的目标地址不能包含端口，请将端口填在目标端口中")
+	}
+	return nil
+}
+
+func validateFRPDomains(proxy map[string]any) error {
+	hasCustom := false
+	if rawDomains, exists := proxy["customDomains"]; exists && rawDomains != nil {
+		list, ok := rawDomains.([]any)
+		if !ok {
+			return fmtError("FRP 绑定域名必须是字符串数组")
+		}
+		for _, item := range list {
+			domain, ok := item.(string)
+			if !ok {
+				return fmtError("FRP 绑定域名必须是字符串数组")
+			}
+			if strings.TrimSpace(domain) != "" {
+				hasCustom = true
+			}
+		}
+	}
+	subdomain := ""
+	if rawSub, exists := proxy["subdomain"]; exists && rawSub != nil {
+		sub, ok := rawSub.(string)
+		if !ok {
+			return fmtError("FRP 子域名格式无效")
+		}
+		subdomain = strings.TrimSpace(sub)
+		if strings.ContainsAny(subdomain, ".* \t\r\n/") {
+			return fmtError("FRP 子域名只需填写前缀（不能包含 . 或 *）")
+		}
+	}
+	if !hasCustom && subdomain == "" {
+		return fmtError("HTTP/HTTPS FRP 代理需要填写绑定域名或子域名")
+	}
+	return nil
 }
 
 func viewTunnel(row model.Tunnel) tunnelView {
